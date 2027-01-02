@@ -5,14 +5,17 @@
 //! still the ones it claimed; if not, it writes nothing more. What a step failed with goes to the
 //! server log only.
 
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use egret_core::Error;
+use sqlx::postgres::PgRow;
 use uuid::Uuid;
 
 use crate::probe::Lease;
+use crate::store::{add_event_in, code_column, column, internal, reason_column, to_code};
 use crate::{AirflowDesired, AirflowPhase, AirflowReason, AirflowStore, AirflowTier};
 
 /// What a pass knows about the instance it claimed.
@@ -86,12 +89,8 @@ pub trait Steps: Send + Sync {
     async fn walls(&self, i: &Claimed, lease: &dyn Lease) -> anyhow::Result<Verdict>;
     /// The migration job of the wanted image has succeeded. A failed job is left as it is and
     /// answered `Failed`, unless `rerun`: then it is deleted and run once more.
-    async fn migrate(
-        &self,
-        i: &Claimed,
-        rerun: bool,
-        lease: &dyn Lease,
-    ) -> anyhow::Result<Verdict>;
+    async fn migrate(&self, i: &Claimed, rerun: bool, lease: &dyn Lease)
+        -> anyhow::Result<Verdict>;
     /// The API server is applied and ready.
     async fn api_server(&self, i: &Claimed, lease: &dyn Lease) -> anyhow::Result<Verdict>;
     /// The checks of the running API server (I6).
@@ -163,6 +162,497 @@ impl Reconciler {
 
     /// Claims one due instance, or `only` that one if it is due, and takes it as far as it goes.
     pub async fn pass(&self, only: Option<Uuid>) -> Result<Pass, Error> {
-        todo!("{only:?}")
+        let token = Uuid::new_v4();
+        let Some(i) = self.claim(token, only).await? else {
+            return Ok(Pass::Idle);
+        };
+        let lease = Held {
+            store: self.store.clone(),
+            clock: self.clock.clone(),
+            id: i.id,
+            token,
+            generation: i.generation,
+        };
+        let id = i.id;
+        let ended = Run {
+            r: self,
+            lease: &lease,
+            phase: i.phase,
+            reason: i.reason,
+            i,
+        }
+        .drive()
+        .await;
+        // The claim is given back also when the generation moved on, so that the request is
+        // served at once. Another replica's claim does not match.
+        sqlx::query(
+            "UPDATE airflow.instances SET lease_token = NULL, lease_until = NULL \
+             WHERE id = $1 AND lease_token = $2",
+        )
+        .bind(id)
+        .bind(token)
+        .execute(&self.store.db.pool)
+        .await
+        .map_err(internal)?;
+        match ended {
+            Ok(()) => Ok(Pass::Done(id)),
+            Err(Stop::Lost) => Ok(Pass::Lost(id)),
+            Err(Stop::Db(e)) => Err(e),
+        }
+    }
+
+    async fn claim(&self, token: Uuid, only: Option<Uuid>) -> Result<Option<Claimed>, Error> {
+        let row = sqlx::query(
+            "UPDATE airflow.instances SET lease_token = $1, \
+             lease_until = $2 + interval '60 seconds' WHERE id = (\
+             SELECT id FROM airflow.instances WHERE phase <> 'deleted' AND next_at <= $2 \
+             AND (lease_until IS NULL OR lease_until <= $2) \
+             AND ($3::uuid IS NULL OR id = $3) \
+             ORDER BY next_at LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *",
+        )
+        .bind(token)
+        .bind(self.clock.now())
+        .bind(only)
+        .fetch_optional(&self.store.db.pool)
+        .await
+        .map_err(internal)?;
+        row.as_ref().map(claimed).transpose()
+    }
+}
+
+fn claimed(row: &PgRow) -> Result<Claimed, Error> {
+    Ok(Claimed {
+        id: column(row, "id")?,
+        name: column(row, "name")?,
+        namespace: column(row, "namespace")?,
+        workspace_id: column(row, "workspace_id")?,
+        tier: code_column(row, "tier")?,
+        max_task_pods: column(row, "max_task_pods")?,
+        generation: column(row, "generation")?,
+        desired: code_column(row, "desired")?,
+        delete_data: column(row, "delete_data")?,
+        cluster_already_removed: column(row, "cluster_already_removed")?,
+        running_image: column(row, "running_image")?,
+        phase: code_column(row, "phase")?,
+        reason: reason_column(row)?,
+        observed_generation: column(row, "observed_generation")?,
+        tries: column(row, "tries")?,
+        held: column(row, "held")?,
+        halted: column(row, "halted")?,
+        rerun_migration: column(row, "rerun_migration")?,
+        namespace_gone: column(row, "namespace_gone")?,
+        alerted: column(row, "alerted")?,
+        not_checked_since: column(row, "not_checked_since")?,
+        unready_since: column(row, "unready_since")?,
+    })
+}
+
+/// The claim of one pass.
+struct Held {
+    store: AirflowStore,
+    clock: Arc<dyn Clock>,
+    id: Uuid,
+    token: Uuid,
+    generation: i64,
+}
+
+impl Held {
+    async fn extend(&self) -> Result<bool, Error> {
+        let done = sqlx::query(
+            "UPDATE airflow.instances SET lease_until = $4 + interval '60 seconds' \
+             WHERE id = $1 AND lease_token = $2 AND generation = $3 AND lease_until > $4",
+        )
+        .bind(self.id)
+        .bind(self.token)
+        .bind(self.generation)
+        .bind(self.clock.now())
+        .execute(&self.store.db.pool)
+        .await
+        .map_err(internal)?;
+        Ok(done.rows_affected() == 1)
+    }
+}
+
+#[async_trait::async_trait]
+impl Lease for Held {
+    /// A database that does not answer counts as lost: nobody can tell.
+    async fn renew(&self) -> bool {
+        self.extend().await.unwrap_or_else(|e| {
+            tracing::warn!(instance = %self.id, error = ?e, "airflow: lease not renewed");
+            false
+        })
+    }
+}
+
+/// Why a pass ends early.
+enum Stop {
+    Lost,
+    Db(Error),
+}
+
+impl From<Error> for Stop {
+    fn from(e: Error) -> Self {
+        Self::Db(e)
+    }
+}
+
+const RETRY_SECONDS: [i64; 4] = [10, 30, 120, 300];
+const PENDING_SECONDS: i64 = 10;
+const AGAIN_SECONDS: i64 = 60;
+const RECHECK_SECONDS: i64 = 300;
+/// For what only a request changes; a request sets `next_at` itself.
+const PARKED_SECONDS: i64 = 86_400;
+const DEGRADED_AFTER_SECONDS: i64 = 120;
+const ALERT_AFTER_SECONDS: i64 = 86_400;
+
+#[derive(Clone, Copy)]
+enum Step {
+    Namespace,
+    Keys,
+    Database,
+    Config,
+    Walls,
+    Migrate,
+    ApiServer,
+    ApiChecks,
+    Components,
+    Health,
+}
+
+const PIPELINE: [(AirflowPhase, Step); 10] = {
+    use AirflowPhase as P;
+    [
+        (P::Checking, Step::Namespace),
+        (P::Installing, Step::Keys),
+        (P::Installing, Step::Database),
+        (P::Installing, Step::Config),
+        (P::Installing, Step::Walls),
+        (P::Migrating, Step::Migrate),
+        (P::Starting, Step::ApiServer),
+        (P::Starting, Step::ApiChecks),
+        (P::Starting, Step::Components),
+        (P::Starting, Step::Health),
+    ]
+};
+
+/// What a pass leaves in the row besides phase and reason.
+struct Kept {
+    next_in: i64,
+    tries: i32,
+    observed: i64,
+    held: bool,
+    halted: bool,
+    rerun_migration: bool,
+    namespace_gone: bool,
+    alerted: bool,
+    not_checked_since: Option<DateTime<Utc>>,
+    unready_since: Option<DateTime<Utc>>,
+}
+
+struct Run<'a> {
+    r: &'a Reconciler,
+    lease: &'a Held,
+    i: Claimed,
+    /// As last written by this pass.
+    phase: AirflowPhase,
+    reason: Option<AirflowReason>,
+}
+
+impl Run<'_> {
+    fn kept(&self, next_in: i64) -> Kept {
+        Kept {
+            next_in,
+            tries: 0,
+            observed: self.i.observed_generation,
+            held: self.i.held,
+            halted: self.i.halted,
+            rerun_migration: self.i.rerun_migration,
+            namespace_gone: self.i.namespace_gone,
+            alerted: self.i.alerted,
+            not_checked_since: self.i.not_checked_since,
+            unready_since: self.i.unready_since,
+        }
+    }
+
+    async fn own(&self) -> Result<(), Stop> {
+        if self.lease.extend().await? {
+            Ok(())
+        } else {
+            Err(Stop::Lost)
+        }
+    }
+
+    /// Runs a step under the lease, which is renewed meanwhile. A step whose lease is lost is
+    /// dropped where it is.
+    async fn call<T>(
+        &self,
+        step: impl Future<Output = anyhow::Result<T>>,
+    ) -> Result<anyhow::Result<T>, Stop> {
+        self.own().await?;
+        tokio::pin!(step);
+        loop {
+            tokio::select! {
+                done = &mut step => return Ok(done),
+                () = tokio::time::sleep(self.r.renew_every) => self.own().await?,
+            }
+        }
+    }
+
+    /// One fenced write, with an event when phase or reason change.
+    async fn write(
+        &mut self,
+        phase: AirflowPhase,
+        reason: Option<AirflowReason>,
+        k: &Kept,
+    ) -> Result<(), Stop> {
+        let now = self.r.clock.now();
+        let pool = &self.r.store.db.pool;
+        let mut tx = pool.begin().await.map_err(internal)?;
+        let done = sqlx::query(
+            "UPDATE airflow.instances SET phase = $4, reason = $5, \
+             phase_since = CASE WHEN phase = $4 THEN phase_since ELSE $6 END, \
+             next_at = $7, tries = $8, observed_generation = $9, held = $10, halted = $11, \
+             rerun_migration = $12, namespace_gone = $13, alerted = $14, \
+             not_checked_since = $15, unready_since = $16 \
+             WHERE id = $1 AND lease_token = $2 AND generation = $3 AND lease_until > $6",
+        )
+        .bind(self.i.id)
+        .bind(self.lease.token)
+        .bind(self.i.generation)
+        .bind(to_code(phase)?)
+        .bind(reason.map(to_code).transpose()?)
+        .bind(now)
+        .bind(now + chrono::Duration::seconds(k.next_in))
+        .bind(k.tries)
+        .bind(k.observed)
+        .bind(k.held)
+        .bind(k.halted)
+        .bind(k.rerun_migration)
+        .bind(k.namespace_gone)
+        .bind(k.alerted)
+        .bind(k.not_checked_since)
+        .bind(k.unready_since)
+        .execute(&mut *tx)
+        .await
+        .map_err(internal)?;
+        if done.rows_affected() != 1 {
+            return Err(Stop::Lost);
+        }
+        if (phase, reason) != (self.phase, self.reason) {
+            add_event_in(&mut tx, self.i.id, phase, reason).await?;
+        }
+        tx.commit().await.map_err(internal)?;
+        (self.phase, self.reason) = (phase, reason);
+        Ok(())
+    }
+
+    /// Leaves phase and reason as they are.
+    async fn keep(&mut self, k: Kept) -> Result<(), Stop> {
+        self.write(self.phase, self.reason, &k).await
+    }
+
+    async fn retry(&mut self, error: anyhow::Error) -> Result<(), Stop> {
+        tracing::warn!(instance = %self.i.id, error = ?error, "airflow: step failed");
+        let tries = self.i.tries.saturating_add(1);
+        let at = usize::try_from(tries - 1).unwrap_or(0);
+        let mut k = self.kept(RETRY_SECONDS[at.min(RETRY_SECONDS.len() - 1)]);
+        k.tries = tries;
+        self.keep(k).await
+    }
+
+    async fn drive(self) -> Result<(), Stop> {
+        match self.i.desired {
+            AirflowDesired::Deleted => self.delete().await,
+            AirflowDesired::Stopped => self.stop().await,
+            AirflowDesired::Running if self.i.held => self.hold().await,
+            AirflowDesired::Running => self.start().await,
+        }
+    }
+
+    async fn stop(mut self) -> Result<(), Stop> {
+        use AirflowPhase as P;
+        if self.phase != P::Stopped {
+            let k = self.kept(PENDING_SECONDS);
+            self.write(P::Stopping, None, &k).await?;
+            let steps = self.r.steps.clone();
+            match self.call(steps.stop(&self.i, self.lease)).await? {
+                Ok(Verdict::Done) => {}
+                Ok(_) => return Ok(()),
+                Err(e) => return self.retry(e).await,
+            }
+        }
+        let mut k = self.kept(PARKED_SECONDS);
+        k.observed = self.i.generation;
+        (k.held, k.halted, k.alerted) = (false, false, false);
+        (k.not_checked_since, k.unready_since) = (None, None);
+        self.write(P::Stopped, None, &k).await
+    }
+
+    async fn delete(mut self) -> Result<(), Stop> {
+        use AirflowPhase as P;
+        // While a person's confirmation is awaited, the instance stays `blocked`.
+        let waits =
+            self.phase == P::Blocked && self.i.namespace_gone && !self.i.cluster_already_removed;
+        if !waits {
+            let k = self.kept(PENDING_SECONDS);
+            self.write(P::Deleting, None, &k).await?;
+        }
+        let steps = self.r.steps.clone();
+        match self.call(steps.delete(&self.i, self.lease)).await? {
+            Ok(Removal::Done) => {
+                let mut k = self.kept(PARKED_SECONDS);
+                k.observed = self.i.generation;
+                self.write(P::Deleted, None, &k).await
+            }
+            Ok(Removal::Pending) => {
+                let k = self.kept(PENDING_SECONDS);
+                self.write(P::Deleting, None, &k).await
+            }
+            Ok(Removal::NamespaceGone) => {
+                let mut k = self.kept(RECHECK_SECONDS);
+                k.namespace_gone = true;
+                self.write(P::Blocked, Some(AirflowReason::Namespace), &k)
+                    .await
+            }
+            Err(e) => self.retry(e).await,
+        }
+    }
+
+    /// Waits for a person. What was halted is kept down, and the administrators are told once.
+    async fn hold(mut self) -> Result<(), Stop> {
+        let mut k = self.kept(RECHECK_SECONDS);
+        if self.i.halted {
+            let steps = self.r.steps.clone();
+            if let Err(e) = self.call(steps.halt(&self.i, self.lease)).await? {
+                return self.retry(e).await;
+            }
+            if !self.i.alerted {
+                if let Some(reason) = self.reason {
+                    let alert = Alert::Halted(reason);
+                    match self.call(steps.alert(&self.i, alert)).await? {
+                        Ok(()) => k.alerted = true,
+                        Err(e) => return self.retry(e).await,
+                    }
+                }
+            }
+        }
+        self.keep(k).await
+    }
+
+    /// A check or the migration failed. `stops`: the instance runs, or was halted before.
+    async fn block(mut self, reason: AirflowReason, stops: bool) -> Result<(), Stop> {
+        let held = stops || reason == AirflowReason::Migration;
+        // Recorded first, so that a replica that takes over does not start it again.
+        let mut k = self.kept(if held { 0 } else { RECHECK_SECONDS });
+        k.held = held;
+        k.halted = stops;
+        k.alerted = false;
+        k.rerun_migration = false;
+        (k.not_checked_since, k.unready_since) = (None, None);
+        self.write(AirflowPhase::Blocked, Some(reason), &k).await?;
+        if !held {
+            return Ok(());
+        }
+        (self.i.held, self.i.halted, self.i.alerted) = (true, stops, false);
+        (self.i.rerun_migration, self.i.tries) = (false, 0);
+        (self.i.not_checked_since, self.i.unready_since) = (None, None);
+        self.hold().await
+    }
+
+    /// Since when a check could not run, and the alert after 24 hours.
+    async fn not_checked(&mut self) -> Result<(), Stop> {
+        let now = self.r.clock.now();
+        let since = *self.i.not_checked_since.get_or_insert(now);
+        if !self.i.alerted && (now - since).num_seconds() >= ALERT_AFTER_SECONDS {
+            let steps = self.r.steps.clone();
+            match self.call(steps.alert(&self.i, Alert::NotChecked)).await? {
+                Ok(()) => self.i.alerted = true,
+                Err(e) => tracing::warn!(instance = %self.i.id, error = ?e, "airflow: no alert"),
+            }
+        }
+        Ok(())
+    }
+
+    async fn start(mut self) -> Result<(), Stop> {
+        use AirflowPhase as P;
+        // A running instance keeps its phase while it is looked at or changed.
+        let live = matches!(self.phase, P::Running | P::Degraded);
+        let stops = live || self.i.halted;
+        let watch = live && self.i.observed_generation == self.i.generation;
+        let pipeline: &[(AirflowPhase, Step)] = if watch {
+            &PIPELINE[PIPELINE.len() - 1..]
+        } else {
+            &PIPELINE
+        };
+        let mut unchecked = false;
+        let mut unready = false;
+        let steps = self.r.steps.clone();
+        for &(phase, step) in pipeline {
+            if !live && phase != self.phase {
+                let k = self.kept(PENDING_SECONDS);
+                self.write(phase, None, &k).await?;
+            }
+            let (i, lease) = (&self.i, self.lease);
+            let ran = self
+                .call(async {
+                    match step {
+                        Step::Namespace => steps.namespace(i, lease).await,
+                        Step::Keys => steps.keys(i, lease).await,
+                        Step::Database => steps.database(i, lease).await,
+                        Step::Config => steps.config(i, lease).await,
+                        Step::Walls => steps.walls(i, lease).await,
+                        Step::Migrate => steps.migrate(i, i.rerun_migration, lease).await,
+                        Step::ApiServer => steps.api_server(i, lease).await,
+                        Step::ApiChecks => steps.api_checks(i, lease).await,
+                        Step::Components => steps.components(i, lease).await,
+                        Step::Health => steps.health(i, lease).await,
+                    }
+                })
+                .await?;
+            let verdict = match ran {
+                Ok(v) => v,
+                Err(e) => return self.retry(e).await,
+            };
+            // The second run was asked for once.
+            if matches!(step, Step::Migrate) {
+                self.i.rerun_migration = false;
+            }
+            match verdict {
+                Verdict::Done => {}
+                Verdict::Failed(reason) => return self.block(reason, stops).await,
+                Verdict::NotChecked => {
+                    self.not_checked().await?;
+                    unchecked = true;
+                    // It stops nothing that runs, and nothing starts without it.
+                    if !live {
+                        let k = self.kept(RECHECK_SECONDS);
+                        return self.keep(k).await;
+                    }
+                }
+                Verdict::Pending if live && matches!(step, Step::Health) => unready = true,
+                Verdict::Pending => {
+                    let k = self.kept(PENDING_SECONDS);
+                    return self.keep(k).await;
+                }
+            }
+        }
+        let now = self.r.clock.now();
+        let mut k = self.kept(AGAIN_SECONDS);
+        k.observed = self.i.generation;
+        k.halted = false;
+        if !unchecked {
+            (k.not_checked_since, k.alerted) = (None, false);
+        }
+        k.unready_since = unready.then(|| self.i.unready_since.unwrap_or(now));
+        let degraded = k
+            .unready_since
+            .is_some_and(|since| (now - since).num_seconds() >= DEGRADED_AFTER_SECONDS);
+        // Degraded ends only when every component is ready again.
+        let phase = if degraded || (unready && self.phase == P::Degraded) {
+            P::Degraded
+        } else {
+            P::Running
+        };
+        self.write(phase, None, &k).await
     }
 }

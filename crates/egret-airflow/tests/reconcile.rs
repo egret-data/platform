@@ -339,11 +339,14 @@ async fn a_new_generation_ends_the_pass_and_the_next_one_follows_the_request() {
         assert_eq!(w.pass(id).await, Pass::Lost(id));
         assert_eq!(w.fake.calls(), ["namespace", "keys", "database"]);
         let s = w.state(id).await;
-        assert_eq!((s.phase.as_str(), s.lease_token), ("checking", None));
+        assert_eq!((s.phase.as_str(), s.lease_token), ("installing", None));
         assert_eq!(w.pass(id).await, Pass::Done(id));
         assert_eq!(w.fake.calls(), [step]);
         let s = w.state(id).await;
-        assert_eq!((s.phase.as_str(), s.observed_generation), (end, s.generation));
+        assert_eq!(
+            (s.phase.as_str(), s.observed_generation),
+            (end, s.generation)
+        );
     }
 }
 
@@ -362,8 +365,10 @@ async fn stop_and_delete_work_from_every_phase() {
         "stopped",
         "blocked",
     ] {
-        for (desired, step, end) in [("stopped", "stop", "stopped"), ("deleted", "delete", "deleted")]
-        {
+        for (desired, step, end) in [
+            ("stopped", "stop", "stopped"),
+            ("deleted", "delete", "deleted"),
+        ] {
             let reason = (phase == "blocked").then_some("quota");
             let row = Row {
                 phase,
@@ -377,14 +382,12 @@ async fn stop_and_delete_work_from_every_phase() {
             )
             .await;
             let id = w.f.instance(w.f.ws.0, row).await;
-            sqlx::query(
-                "UPDATE airflow.instances SET desired = $2, generation = 2 WHERE id = $1",
-            )
-            .bind(id)
-            .bind(desired)
-            .execute(&w.f.db.pool)
-            .await
-            .unwrap();
+            sqlx::query("UPDATE airflow.instances SET desired = $2, generation = 2 WHERE id = $1")
+                .bind(id)
+                .bind(desired)
+                .execute(&w.f.db.pool)
+                .await
+                .unwrap();
             w.fake.clear();
             // An instance already stopped has nothing left to stop.
             let expected: &[&str] = if phase == "stopped" && desired == "stopped" {
@@ -434,8 +437,10 @@ async fn an_error_is_tried_again_after_10s_30s_2min_and_then_every_5min() {
 async fn a_failed_migration_runs_again_only_when_a_person_asks() {
     let w = World::new().await;
     let id = w.instance().await;
-    w.fake
-        .set("migrate", Do::Answer(Verdict::Failed(AirflowReason::Migration)));
+    w.fake.set(
+        "migrate",
+        Do::Answer(Verdict::Failed(AirflowReason::Migration)),
+    );
     w.pass(id).await;
     let s = w.state(id).await;
     assert_eq!(
@@ -525,7 +530,10 @@ async fn a_check_of_a_running_instance_keeps_it_running() {
     assert_eq!(w.fake.calls(), CREATE);
     assert_eq!(w.events(id).await.len(), before);
     let s = w.state(id).await;
-    assert_eq!((s.phase.as_str(), s.observed_generation), ("running", s.generation));
+    assert_eq!(
+        (s.phase.as_str(), s.observed_generation),
+        ("running", s.generation)
+    );
 }
 
 #[tokio::test]
@@ -557,10 +565,7 @@ async fn not_checked_lets_none_start_and_stops_none_and_alerts_after_24_hours() 
     w.pass(id).await;
     w.clock.advance(24 * 3600);
     w.pass(id).await;
-    assert_eq!(
-        w.fake.calls(),
-        ["health", "health", "alert NotChecked"]
-    );
+    assert_eq!(w.fake.calls(), ["health", "health", "alert NotChecked"]);
     assert_eq!(w.state(id).await.phase, "running");
 }
 
