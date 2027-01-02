@@ -141,7 +141,7 @@ async fn the_workspace_routes_follow_the_environment_permissions() {
     let manager = role(
         &f.db,
         "workspace",
-        &["dbt:environment:read", "dbt:environment:manage"],
+        &["dbt:read", "dbt:environment:read", "dbt:environment:manage"],
     )
     .await;
     let f = f.rebuilt().await;

@@ -1,17 +1,27 @@
 //! `/api/ws/{workspace}/airflow…`, for the members of a workspace.
 
-use axum::extract::{FromRequestParts, RawPathParams, State};
+use axum::extract::rejection::JsonRejection;
+use axum::extract::{FromRequestParts, Path, RawPathParams, State};
 use axum::http::request::Parts;
+use axum::http::StatusCode;
 use axum::routing::{get, put};
 use axum::{Json, Router};
+use egret_audit::platform::action;
+use egret_audit::AuditEvent;
 use egret_auth::principal::AuthError;
 use egret_core::http::ErrorBody;
 use egret_core::{Error, WorkspaceContext};
 use egret_workspace::context::WsContext;
+use serde_json::Value;
+use uuid::Uuid;
 
+use crate::audit::refused;
+use crate::routes_control::body_of;
+use crate::writes;
 use crate::{
-    AirflowError, AirflowMapEnvironment, AirflowState, AirflowWorkspaceInstance,
-    AirflowWorkspaceInstanceList, AirflowWorkspaceMapping, NOT_CONFIGURED,
+    audit_event, AirflowActor, AirflowError, AirflowInstance, AirflowMapEnvironment, AirflowState,
+    AirflowWorkspaceEnvironment, AirflowWorkspaceInstance, AirflowWorkspaceInstanceList,
+    AirflowWorkspaceMapping, NOT_CONFIGURED,
 };
 
 pub fn router() -> Router<AirflowState> {
@@ -91,28 +101,36 @@ pub(crate) async fn list_workspace_instances(
         .list_of_workspace(workspace_id)
         .await?
         .into_iter()
-        .map(|i| AirflowWorkspaceInstance {
-            environments: environments
-                .iter()
-                .filter(|e| e.instance_id == Some(i.id))
-                .map(|e| AirflowWorkspaceMapping {
-                    environment_id: e.environment_id,
-                    project_id: e.project_id,
-                })
-                .collect(),
-            id: i.id,
-            name: i.name,
-            tier: i.tier,
-            state: i.phase,
-            reason: i.reason,
-            version: i.version,
-        })
+        .map(|i| seen_by_member(i, &environments))
         .collect();
     Ok(Json(AirflowWorkspaceInstanceList {
         enabled: st.config.enabled,
         instances,
         environments,
     }))
+}
+
+/// An instance with those of `environments` that use it, and nothing about the cluster.
+fn seen_by_member(
+    i: AirflowInstance,
+    environments: &[AirflowWorkspaceEnvironment],
+) -> AirflowWorkspaceInstance {
+    AirflowWorkspaceInstance {
+        environments: environments
+            .iter()
+            .filter(|e| e.instance_id == Some(i.id))
+            .map(|e| AirflowWorkspaceMapping {
+                environment_id: e.environment_id,
+                project_id: e.project_id,
+            })
+            .collect(),
+        id: i.id,
+        name: i.name,
+        tier: i.tier,
+        state: i.phase,
+        reason: i.reason,
+        version: i.version,
+    }
 }
 
 #[utoipa::path(
@@ -128,16 +146,68 @@ pub(crate) async fn list_workspace_instances(
     responses(
         (status = 202, description = "The instance whose mapping changed", body = AirflowWorkspaceInstance),
         (status = 401, description = "Not signed in", body = ErrorBody),
-        (status = 403, description = "Without `dbt:environment:manage`, or dbt is off", body = ErrorBody),
+        (status = 400, description = "Invalid `instance_id`; `details.field` names it", body = ErrorBody),
+        (status = 403, description = "Without `dbt:read` or `dbt:environment:manage`, or dbt is off", body = ErrorBody),
         (status = 404, description = "No such workspace, environment or instance", body = ErrorBody),
-        (status = 409, description = "`airflow_busy`: the instance is being deleted", body = ErrorBody),
+        (status = 409, description = "`airflow_busy`: the instance is being deleted; `airflow_environment_mapped`: another environment of the project uses it", body = ErrorBody),
         (status = 422, description = "`airflow_not_configured` or `airflow_tier_mismatch`", body = ErrorBody),
     )
 )]
 pub(crate) async fn map_environment(
     State(st): State<AirflowState>,
     Member(ctx): Member,
-) -> Result<Json<AirflowWorkspaceInstance>, AirflowError> {
+    Path((_ws, env)): Path<(String, Uuid)>,
+    body: Result<Json<Value>, JsonRejection>,
+) -> Result<(StatusCode, Json<AirflowWorkspaceInstance>), AirflowError> {
+    // As every change of a dbt environment: the projects' read permission and this one.
+    egret_core::authz::require(&*st.pdp, &ctx, "dbt:read").await?;
     egret_core::authz::require(&*st.pdp, &ctx, "dbt:environment:manage").await?;
-    Err(NOT_CONFIGURED)
+    if !st.config.enabled {
+        return Err(NOT_CONFIGURED);
+    }
+    let target = writes::mapping_request(&body_of(body)?)?;
+    let workspace_id = ctx.workspace_id.0;
+    let actor = AirflowActor::Person(&ctx.principal);
+    let mapped = match st.store.map(workspace_id, env, target).await {
+        Ok(mapped) => mapped,
+        Err(e) => {
+            // A coded refusal comes after the target was found in this workspace.
+            if let (Some(code), Some(id)) = (e.code(), target) {
+                if let Some(r) = st.store.get(id).await? {
+                    let mut event = refused(
+                        actor,
+                        action::AIRFLOW_INSTANCE_MAP,
+                        Some(workspace_id),
+                        Some(id),
+                        &r.instance.name,
+                        code.as_str(),
+                    );
+                    if let AuditEvent::Mutation { detail, .. } = &mut event {
+                        detail["environment_id"] = env.to_string().into();
+                    }
+                    st.audit.emit(event);
+                }
+            }
+            return Err(e);
+        }
+    };
+    for (action, id, name) in &mapped.changed {
+        let mut event = audit_event(actor, action, Some(workspace_id), Some((*id, name)));
+        if let AuditEvent::Mutation { detail, .. } = &mut event {
+            detail["environment_id"] = env.to_string().into();
+            detail["project_id"] = mapped.project_id.to_string().into();
+        }
+        st.audit.emit(event);
+    }
+    let environments = st.store.workspace_environments(workspace_id).await?;
+    let instance = st
+        .store
+        .get(mapped.instance)
+        .await?
+        .ok_or_else(writes::no_instance)?
+        .instance;
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(seen_by_member(instance, &environments)),
+    ))
 }

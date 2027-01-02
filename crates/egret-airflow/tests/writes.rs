@@ -447,3 +447,248 @@ async fn of_two_deletes_at_once_one_wins() {
             .expect("clear");
     }
 }
+
+// ── map and unmap ───────────────────────────────────────────────────────────
+
+fn map_uri(slug: &str, env: Uuid) -> String {
+    format!("/api/ws/{slug}/airflow/environments/{env}")
+}
+
+async fn used_by(f: &Fixture, env: Uuid) -> Option<Uuid> {
+    sqlx::query_scalar(
+        "SELECT instance_id FROM airflow.environment_instances WHERE environment_id = $1",
+    )
+    .bind(env)
+    .fetch_optional(&f.db.pool)
+    .await
+    .expect("mapping")
+}
+
+fn to(instance: Uuid) -> Value {
+    json!({ "instance_id": instance })
+}
+
+/// One more staging environment of the project.
+async fn staging_env(f: &Fixture, project: Uuid) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO dbt.environments (project_id, name, deployment_type, target_catalog, \
+         target_schema, dbt_version, run_as_principal) \
+         VALUES ($1, $2, 'staging', 'c', 's', '1.10', 'svc') RETURNING id",
+    )
+    .bind(project)
+    .bind(format!("env{}", tag()))
+    .fetch_one(&f.db.pool)
+    .await
+    .expect("environment")
+}
+
+fn non_production() -> Row {
+    Row {
+        tier: "non_production",
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn map_and_unmap_answer_the_instance_and_are_audited() {
+    let (_db, f, _) = fixture().await;
+    let (_, token) = f.member("ws_admin").await;
+    let id = f.instance(f.ws.0, Row::default()).await;
+    let (project, env) = f.environment(f.ws.0, "production").await;
+    let uri = map_uri(&f.slug, env);
+    let detail = |audited: &[(String, Option<Uuid>, Option<String>, Value)]| {
+        audited
+            .iter()
+            .map(|(action, ws, id, detail)| {
+                assert_eq!(*ws, Some(f.ws.0));
+                assert_eq!(detail["environment_id"], json!(env));
+                assert_eq!(detail["project_id"], json!(project));
+                (action.clone(), id.clone())
+            })
+            .collect::<Vec<_>>()
+    };
+    let (status, body) = f.send(Some(&token), "PUT", &uri, to(id)).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(body["id"], json!(id));
+    assert_eq!(
+        body["environments"],
+        json!([{ "environment_id": env, "project_id": project }])
+    );
+    assert_eq!(used_by(&f, env).await, Some(id));
+    assert_eq!(wanted(&f, id).await, ("running".into(), 2, 0, true));
+    let mapped = (
+        "airflow_instance:map_environment".into(),
+        Some(id.to_string()),
+    );
+    assert_eq!(detail(&f.audited()), [mapped]);
+
+    // Said again, nothing changes.
+    let (status, _) = f.send(Some(&token), "PUT", &uri, to(id)).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(wanted(&f, id).await.1, 2);
+    assert_eq!(f.audited(), []);
+
+    let none = json!({ "instance_id": null });
+    let (status, body) = f.send(Some(&token), "PUT", &uri, none.clone()).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(
+        (&body["id"], &body["environments"]),
+        (&json!(id), &json!([]))
+    );
+    assert_eq!(used_by(&f, env).await, None);
+    assert_eq!(wanted(&f, id).await.1, 3);
+    let unmapped = (
+        "airflow_instance:unmap_environment".into(),
+        Some(id.to_string()),
+    );
+    assert_eq!(detail(&f.audited()), [unmapped]);
+
+    let (status, _) = f.send(Some(&token), "PUT", &uri, none).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "nothing to unmap");
+}
+
+#[tokio::test]
+async fn mapping_stays_inside_the_workspace_both_ways() {
+    let (_db, f, _) = fixture().await;
+    let (_, token) = f.member("ws_admin").await;
+    let other = common::workspace(&f).await;
+    let mine = f.instance(f.ws.0, Row::default()).await;
+    let theirs = f.instance(other, Row::default()).await;
+    let (_, my_env) = f.environment(f.ws.0, "production").await;
+    let (their_project, their_env) = f.environment(other, "production").await;
+    for (env, instance) in [
+        (my_env, theirs),
+        (their_env, mine),
+        (their_env, theirs),
+        (Uuid::new_v4(), mine),
+        (my_env, Uuid::new_v4()),
+    ] {
+        let uri = map_uri(&f.slug, env);
+        let (status, body) = f.send(Some(&token), "PUT", &uri, to(instance)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    }
+    // Nor can another workspace's mapping be taken away.
+    f.map(their_env, theirs, their_project).await;
+    let uri = map_uri(&f.slug, their_env);
+    let none = json!({ "instance_id": null });
+    let (status, _) = f.send(Some(&token), "PUT", &uri, none).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(used_by(&f, their_env).await, Some(theirs));
+    assert_eq!(f.audited(), []);
+}
+
+#[tokio::test]
+async fn map_answers_each_refusal_with_its_code() {
+    let (_db, f, _) = fixture().await;
+    let (_, token) = f.member("ws_admin").await;
+    let production = f.instance(f.ws.0, Row::default()).await;
+    let (project, env) = f.environment(f.ws.0, "production").await;
+    let (_, staging) = f.environment(f.ws.0, "staging").await;
+    let development = f.instance(f.ws.0, non_production()).await;
+    let second = staging_env(&f, project).await;
+    let third = staging_env(&f, project).await;
+
+    let uri = map_uri(&f.slug, env);
+    for body in [json!({}), json!({ "instance_id": "x" })] {
+        let (status, answer) = f.send(Some(&token), "PUT", &uri, body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+        assert_eq!(answer["details"], json!({ "field": "instance_id" }));
+    }
+    let answer = f
+        .send(
+            Some(&token),
+            "PUT",
+            &map_uri(&f.slug, staging),
+            to(production),
+        )
+        .await;
+    assert_eq!(coded(&answer), (422, "airflow_tier_mismatch"));
+    assert_eq!(f.audited()[0].3["refused"], "airflow_tier_mismatch");
+
+    let uri = map_uri(&f.slug, second);
+    let (status, _) = f.send(Some(&token), "PUT", &uri, to(development)).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let uri = map_uri(&f.slug, third);
+    let answer = f.send(Some(&token), "PUT", &uri, to(development)).await;
+    assert_eq!(coded(&answer), (409, "airflow_environment_mapped"));
+
+    f.exec(
+        "UPDATE airflow.instances SET desired = 'deleted' WHERE id = $1",
+        development,
+    )
+    .await;
+    let answer = f.send(Some(&token), "PUT", &uri, to(development)).await;
+    assert_eq!(coded(&answer), (409, "airflow_busy"));
+}
+
+#[tokio::test]
+async fn a_mapping_and_a_delete_at_once_leave_no_mapping() {
+    let (_db, f, admin) = fixture().await;
+    let (_, token) = f.member("ws_admin").await;
+    for mapping_first in [true, false] {
+        let id = f
+            .instance(
+                f.ws.0,
+                Row {
+                    tier: "production",
+                    ..Default::default()
+                },
+            )
+            .await;
+        let (_, env) = f.environment(f.ws.0, "production").await;
+        let (map, delete) = (map_uri(&f.slug, env), format!("{CP}/{id}"));
+        let map = f.send(Some(&token), "PUT", &map, to(id));
+        let delete = f.send(Some(&admin), "DELETE", &delete, json!({}));
+        let (mapped, deleted) = if mapping_first {
+            common::in_turn(&f, id, map, delete).await
+        } else {
+            let (d, m) = common::in_turn(&f, id, delete, map).await;
+            (m, d)
+        };
+        assert_eq!(coded(&deleted), (202, ""), "{}", deleted.1);
+        let want = if mapping_first {
+            (202, "")
+        } else {
+            (409, "airflow_busy")
+        };
+        assert_eq!(coded(&mapped), want, "{}", mapped.1);
+        assert_eq!(used_by(&f, env).await, None);
+        sqlx::query("DELETE FROM airflow.instances")
+            .execute(&f.db.pool)
+            .await
+            .expect("clear");
+    }
+}
+
+#[tokio::test]
+async fn of_two_mappings_at_once_both_apply_in_turn() {
+    let (_db, f, _) = fixture().await;
+    let (_, token) = f.member("ws_admin").await;
+    for reversed in [false, true] {
+        let a = f.instance(f.ws.0, non_production()).await;
+        let (project, one) = f.environment(f.ws.0, "staging").await;
+        let two = staging_env(&f, project).await;
+        // Two environments of one project want the same instance: one gets it.
+        let (first, second) = if reversed { (two, one) } else { (one, two) };
+        let (u, v) = (map_uri(&f.slug, first), map_uri(&f.slug, second));
+        let (x, y) = common::in_turn(
+            &f,
+            a,
+            f.send(Some(&token), "PUT", &u, to(a)),
+            f.send(Some(&token), "PUT", &v, to(a)),
+        )
+        .await;
+        assert_eq!(coded(&x), (202, ""), "{}", x.1);
+        assert_eq!(coded(&y), (409, "airflow_environment_mapped"), "{}", y.1);
+        assert_eq!(used_by(&f, first).await, Some(a));
+        assert_eq!(used_by(&f, second).await, None);
+        sqlx::query("DELETE FROM airflow.environment_instances")
+            .execute(&f.db.pool)
+            .await
+            .expect("clear");
+        sqlx::query("DELETE FROM airflow.instances")
+            .execute(&f.db.pool)
+            .await
+            .expect("clear");
+    }
+}

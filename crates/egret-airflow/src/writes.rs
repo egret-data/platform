@@ -1,6 +1,7 @@
 //! What the writes record. None of them touches the cluster: they change the wanted state and
 //! set `next_at`, and the reconciler does the rest.
 
+use egret_audit::platform::action;
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -104,6 +105,20 @@ fn refusal(e: sqlx::Error) -> AirflowError {
         }
         Some("instances_active_workspace" | "instances_workspace_id_fkey") => {
             return egret_core::Error::NotFound("workspace".into()).into()
+        }
+        Some("environment_instances_instance_id_project_id_key") => {
+            return AirflowError::Refused(
+                C::EnvironmentMapped,
+                "another environment of the project uses this Airflow instance",
+            )
+        }
+        Some("environment_instances_tier") => C::TierMismatch,
+        Some("environment_instances_instance_going") => C::Busy,
+        Some("environment_instances_one_workspace" | "environment_instances_instance_id_fkey") => {
+            return no_instance()
+        }
+        Some("environment_instances_environment") => {
+            return egret_core::Error::NotFound("environment".into()).into()
         }
         _ => return internal(e).into(),
     };
@@ -220,6 +235,130 @@ impl AirflowStore {
         let instance = record(&row)?.instance;
         tx.commit().await.map_err(internal)?;
         Ok(instance)
+    }
+}
+
+/// A change of one environment's mapping. With no `action` nothing changed.
+pub(crate) struct Mapped {
+    /// The instance the answer shows.
+    pub instance: Uuid,
+    pub project_id: Uuid,
+    /// The instances that lost or gained the environment, for the audit log.
+    pub changed: Vec<(&'static str, Uuid, String)>,
+}
+
+/// The value the request names; `null` unmaps, and leaving it out is not `null`.
+pub(crate) fn mapping_request(body: &Value) -> Result<Option<Uuid>, AirflowError> {
+    match body.get("instance_id") {
+        Some(Value::Null) => Ok(None),
+        v => v
+            .and_then(Value::as_str)
+            .and_then(|v| Uuid::parse_str(v).ok())
+            .map(Some)
+            .ok_or_else(|| invalid("instance_id", "must be an instance id or null")),
+    }
+}
+
+impl AirflowStore {
+    /// Maps the environment of `workspace_id` to `target`, or unmaps it. The instances involved
+    /// are locked first, in the order a delete of one takes its locks.
+    pub(crate) async fn map(
+        &self,
+        workspace_id: Uuid,
+        environment_id: Uuid,
+        target: Option<Uuid>,
+    ) -> Result<Mapped, AirflowError> {
+        const CURRENT: &str = "SELECT instance_id FROM airflow.environment_instances \
+                               WHERE environment_id = $1";
+        let mut tx = self.db.pool.begin().await.map_err(internal)?;
+        // Of two changes of one environment, the second sees what the first did.
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('airflow-map:' || $1, 0))")
+            .bind(environment_id.to_string())
+            .execute(&mut *tx)
+            .await
+            .map_err(internal)?;
+        let project_id: Uuid = sqlx::query_scalar(
+            "SELECT p.id FROM dbt.environments e JOIN dbt.projects p ON p.id = e.project_id \
+             WHERE e.id = $1 AND p.workspace_id = $2",
+        )
+        .bind(environment_id)
+        .bind(workspace_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(internal)?
+        .ok_or_else(|| egret_core::Error::NotFound("environment".into()))?;
+        let before: Option<Uuid> = sqlx::query_scalar(CURRENT)
+            .bind(environment_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(internal)?;
+        let ids: Vec<Uuid> = [before, target].into_iter().flatten().collect();
+        let live: Vec<(Uuid, String)> = sqlx::query_as(
+            "SELECT id, name FROM airflow.instances \
+             WHERE id = ANY($1) AND workspace_id = $2 AND phase <> 'deleted' \
+             ORDER BY id FOR NO KEY UPDATE",
+        )
+        .bind(&ids)
+        .bind(workspace_id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(internal)?;
+        let name = |id: Uuid| live.iter().find(|(i, _)| *i == id).map(|(_, n)| n.clone());
+        if target.is_some_and(|id| name(id).is_none()) {
+            return Err(no_instance());
+        }
+        // A delete that ran while the lock was awaited has taken the mapping away.
+        let before: Option<Uuid> = sqlx::query_scalar(CURRENT)
+            .bind(environment_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(internal)?;
+        let instance = target
+            .or(before)
+            .ok_or_else(|| egret_core::Error::NotFound("airflow mapping".into()))?;
+        let mut changed = Vec::new();
+        if before != target {
+            match target {
+                Some(id) => sqlx::query(
+                    "INSERT INTO airflow.environment_instances \
+                     (environment_id, instance_id, project_id) VALUES ($1, $2, $3) \
+                     ON CONFLICT (environment_id) DO UPDATE SET instance_id = $2",
+                )
+                .bind(environment_id)
+                .bind(id)
+                .bind(project_id),
+                None => sqlx::query(
+                    "DELETE FROM airflow.environment_instances WHERE environment_id = $1",
+                )
+                .bind(environment_id),
+            }
+            .execute(&mut *tx)
+            .await
+            .map_err(refusal)?;
+            let sides = [
+                (action::AIRFLOW_INSTANCE_UNMAP, before),
+                (action::AIRFLOW_INSTANCE_MAP, target),
+            ];
+            for (action, id) in sides {
+                if let Some((id, name)) = id.and_then(|id| Some((id, name(id)?))) {
+                    changed.push((action, id, name));
+                }
+            }
+            sqlx::query(
+                "UPDATE airflow.instances SET generation = generation + 1, next_at = now(), \
+                 tries = 0 WHERE id = ANY($1)",
+            )
+            .bind(changed.iter().map(|(_, id, _)| *id).collect::<Vec<_>>())
+            .execute(&mut *tx)
+            .await
+            .map_err(internal)?;
+        }
+        tx.commit().await.map_err(internal)?;
+        Ok(Mapped {
+            instance,
+            project_id,
+            changed,
+        })
     }
 }
 
