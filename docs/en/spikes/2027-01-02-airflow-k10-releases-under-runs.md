@@ -24,3 +24,8 @@ Repeat: `cd tests/spikes/airflow/k10 && ./stack.sh up && python3 m1_stranded.py`
 
 Point 3 was measured with LocalExecutor, where the bundle is built from the same task payload as in a pod; that pods
 get the same is **open** for a cluster.
+| 4. Running tasks go on over a restart of the DAG processor | `docker restart` 0.7 s; run ended in success | Yes | |
+| 4. The same for the API server | Restart 4.1 s, API answered 7 s later; the 25 s task ended in success | Yes, for an outage of about 11 s | A longer outage was not measured |
+| 4. The same for the scheduler | Restart 10.4 s. With LocalExecutor the task dies with the scheduler; task and run were still `running` more than 3 minutes later | **No for LocalExecutor** | 4.2 "Running tasks go on" needs the executor named. KubernetesExecutor (tasks are separate pods): **open**, needs a cluster |
+| 6. A release of 50 DAG files is confirmed well within 60 s | Three releases: 4.1 s, 10.7 s, 11.8 s (refresh interval 10 s, small files) | Yes | Files that are slow to import were not measured |
+| 6. An import error shows | 7.7 s after the pointer moved; the 50 good DAGs of that release were not all confirmed at that moment | Yes | Do not take the first import error as proof that the rest has loaded |
